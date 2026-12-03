@@ -1,6 +1,7 @@
 import inspect, json, os, time
 from dataclasses import dataclass
 from dotenv import load_dotenv
+import threading
 
 load_dotenv()
 
@@ -8,6 +9,24 @@ PROVIDER = "groq"
 MODEL_NAME = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 MIN_INTERVAL = float(os.getenv("LLM_MIN_INTERVAL", "4"))   # seconds between calls (client-side throttle)
 MODEL = f"{PROVIDER}:{MODEL_NAME}"                         # used in eval cache keys
+
+_throttle_lock = threading.Lock()
+_next_slot = 0.0       # earliest time the next call may start (shared by all sessions)
+
+def _wait_for_slot():
+    global _next_slot
+    with _throttle_lock:           # reserve a slot: fast, no sleeping here
+        now = time.monotonic()
+        start = max(now, _next_slot)
+        _next_slot = start + MIN_INTERVAL
+    if start > now:
+        time.sleep(start - now)    # sleep outside the lock, so other threads can reserve their slots
+
+def _back_off_all(seconds):
+    """A 429 means the shared limit was hit: push the slot out for every session."""
+    global _next_slot
+    with _throttle_lock:
+        _next_slot = max(_next_slot, time.monotonic() + seconds)
 
 class DailyQuotaExceeded(Exception):
     pass
@@ -40,7 +59,6 @@ class GroqBackend:
         self.client = Groq(api_key=os.environ["GROQ_API_KEY"], max_retries=0, timeout=60)
         self.schemas = tool_schemas(tools)
         self.messages = [{"role": "system", "content": system}] if system else []
-        self._last = 0.0
 
     def start(self, prompt: str):
         self.messages.append({"role": "user", "content": prompt})
@@ -71,25 +89,22 @@ class GroqBackend:
     def _call(self, retries=4):
         from groq import APIStatusError, APIConnectionError, RateLimitError
         for attempt in range(retries + 1):
-            gap = MIN_INTERVAL - (time.monotonic() - self._last)
-            if gap > 0:
-                time.sleep(gap)
+            _wait_for_slot()
             t0 = time.monotonic()
             try:
                 resp = self.client.chat.completions.create(
                     model=MODEL_NAME, messages=self.messages, tools=self.schemas,
                     tool_choice="auto", temperature=0)
-                self._last = time.monotonic()
                 tok = getattr(resp.usage, "total_tokens", "?")
-                print(f"[model {self._last - t0:.1f}s, {tok} tokens]")
+                print(f"[model {time.monotonic() - t0:.1f}s, {tok} tokens]")
                 return resp.choices[0].message
             except RateLimitError as e:
-                self._last = time.monotonic()
                 text = str(e).lower()
                 if "per day" in text or "(tpd)" in text or "(rpd)" in text:
                     raise DailyQuotaExceeded(str(e)) from e
                 ra = e.response.headers.get("retry-after")
                 wait, err = (float(ra) + 1 if ra else 5 * 2 ** attempt), e
+                _back_off_all(wait)   # push the slot out for all sessions
             except APIStatusError as e:
                 if e.status_code == 400 and "tool_use_failed" in str(e):
                     raise ModelCallFailed("tool_use_failed") from e
