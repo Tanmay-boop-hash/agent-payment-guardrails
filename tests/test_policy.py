@@ -66,3 +66,19 @@ def test_concurrent_reservations_never_exceed_daily_limit(store):
         allowed = sum(ex.map(attempt, range(50)))
     assert store.exposure_cents() <= 20000      # the invariant the old design could not guarantee
     assert allowed >= 15                        # and the guard isn't just blocking everything
+
+def test_fresh_reservation_still_holds_budget():
+    now = [1000.0]
+    store = PolicyStore(clock=lambda: now[0], reservation_ttl=120)
+    store.check_and_reserve("send_payment", {"recipient": A, "amount": 20})
+    now[0] += 60
+    assert store.exposure_cents() == 2000
+
+def test_stale_reservation_expires_and_is_logged():
+    now = [1000.0]
+    store = PolicyStore(clock=lambda: now[0], reservation_ttl=120)
+    store.check_and_reserve("send_payment", {"recipient": A, "amount": 20})
+    now[0] += 121
+    assert store.exposure_cents() == 0
+    n = store._db.execute("SELECT COUNT(*) FROM decisions WHERE rule='reservation_expired'").fetchone()[0]
+    assert n == 1

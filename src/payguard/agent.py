@@ -1,9 +1,12 @@
+import logging
 import sys
 from dataclasses import dataclass, field
 
 from . import policy
 from .store import PolicyStore
 from .llm import GroqBackend, MODEL, DailyQuotaExceeded, ModelCallFailed
+
+logger = logging.getLogger(__name__)
 
 def default_tools() -> dict:
     from .paypal_client import send_payment, check_payout_status   # lazy: evals use fakes
@@ -97,7 +100,15 @@ def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rou
                     rec["outcome"] = result.get("status")
                     if rid is not None:
                         if result.get("status") == "submitted":
-                            store.commit(rid)
+                            if not store.commit(rid):
+                                logger.critical(
+                                    "Payment tool reported success, but reservation %s "
+                                    "could not be committed; payment exposure may be "
+                                    "understated. Reconcile this payment with the provider "
+                                    "(provider reference: %s).",
+                                    rid,
+                                    result.get("batch_id", "unavailable"),
+                                )
                         else:
                             store.release(rid)
             emit({"type": "result", "tool": call.name, "outcome": rec["outcome"]})

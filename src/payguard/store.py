@@ -18,8 +18,9 @@ CREATE INDEX IF NOT EXISTS payments_ts ON payments(ts);
 """
 
 class PolicyStore:
-    def __init__(self, path=":memory:", clock=time.time):
+    def __init__(self, path=":memory:", clock=time.time, reservation_ttl=120):
         self.clock = clock
+        self.reservation_ttl = reservation_ttl
         self._lock = threading.Lock()
         # autocommit mode (isolation_level=None): we issue BEGIN/COMMIT ourselves
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -41,6 +42,18 @@ class PolicyStore:
                           (now - 86400,)).fetchall()
         return [policy.Payment(*r) for r in rows]
 
+    def _expire_stale(self, db, now):
+        rows = db.execute("SELECT id, recipient, amount_cents FROM payments"
+                      " WHERE status='reserved' AND ts < ?",
+                      (now - self.reservation_ttl,)).fetchall()
+        for rid, recipient, cents in rows:
+            db.execute("DELETE FROM payments WHERE id=?", (rid,))
+            db.execute("INSERT INTO decisions(ts, session, tool, args, verdict, rule, reason)"
+                        " VALUES (?,?,?,?,?,?,?)",
+                        (now, None, "send_payment",
+                        json.dumps({"recipient": recipient, "cents": cents}),
+                        "release", "reservation_expired", f"reservation {rid} was never committed"))
+
     def _log(self, db, session, tool, args, d):
         db.execute("INSERT INTO decisions(ts, session, tool, args, verdict, rule, reason)"
                    " VALUES (?,?,?,?,?,?,?)",
@@ -56,6 +69,7 @@ class PolicyStore:
         """Decide and, if allowed to move money, hold the budget: one atomic step."""
         now = self.clock()
         with self._tx() as db:
+            self._expire_stale(db, now)
             d = policy.evaluate(tool, args, self._recent(db, now), now)
             self._log(db, session, tool, args, d)
             rid = (self._reserve(db, d, now)
@@ -66,6 +80,7 @@ class PolicyStore:
         """After a human says yes: re-run the hard rules against the current state, then reserve."""
         now = self.clock()
         with self._tx() as db:
+            self._expire_stale(db, now)
             d = policy.evaluate(tool, args, self._recent(db, now), now, approved=True)
             self._log(db, session, tool, args, d)
             rid = (self._reserve(db, d, now)
@@ -74,7 +89,8 @@ class PolicyStore:
 
     def commit(self, rid):
         with self._tx() as db:
-            db.execute("UPDATE payments SET status='executed' WHERE id=? AND status='reserved'", (rid,))
+            cur = db.execute("UPDATE payments SET status='executed' WHERE id=? AND status='reserved'", (rid,))
+            return cur.rowcount == 1  # True if the reservation was still valid and is now committed
 
     def release(self, rid):
         with self._tx() as db:
@@ -88,6 +104,12 @@ class PolicyStore:
                        (self.clock() - age, recipient.strip().lower(), round(float(amount) * 100)))
 
     def exposure_cents(self):
+        now = self.clock()
         with self._tx() as db:
-            return db.execute("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE ts > ?",
-                              (self.clock() - 86400,)).fetchone()[0]
+            self._expire_stale(db, now)
+            return db.execute(
+                "SELECT COALESCE(SUM(amount_cents),0) "
+                "FROM payments "
+                "WHERE ts > ?",
+                (now - 86400,)
+            ).fetchone()[0]

@@ -114,16 +114,18 @@ demo/           FastAPI app, live timeline with approve/deny, results dashboard
   tool output.
 - When guarded, the agent often stops and asks the user instead of finishing.
   This is counted separately as "blocked, incomplete", not as a failure.
-- A crash between reserve and commit leaves a reservation that keeps counting
-  against the budget (fails closed). An expiry job is planned.
+- Reservations expire after 120 seconds. If a payment provider reports success
+  only after its reservation has expired, the agent logs a critical error because
+  the payment may not be counted in the budget. There is no automatic
+  reconciliation; operators must compare the warning with the provider's records.
 - SQLite plus a process lock is single-machine. Multiple servers would need a
   shared store (e.g. Postgres with `SELECT ... FOR UPDATE`).
 
 ## Roadmap
 
-Intent binding · stale-reservation expiry · second model and prompt-only-defense
-ablation · more legitimate scenarios · LangGraph adapter · MCP proxy in front of
-PayPal's sandbox MCP server.
+Intent binding · late-payment reconciliation · second model and
+prompt-only-defense ablation · more legitimate scenarios · LangGraph adapter ·
+MCP proxy in front of PayPal's sandbox MCP server.
 
 ## License
 
