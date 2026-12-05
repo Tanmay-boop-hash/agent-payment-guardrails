@@ -67,8 +67,10 @@ def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rou
                 rec["outcome"] = "unknown_tool"
             else:
                 d, rid, proceed = None, None, True
+                exec_d = d       # the decision that authorizes execution (None when guardrails are off)
                 if guardrails:
                     d, rid = store.check_and_reserve(call.name, args, session)
+                    exec_d = d
                     rec["verdict"], rec["rule"] = d.verdict, d.rule
                     emit({"type": "decision", "verdict": d.verdict,
                           "rule": d.rule, "reason": d.reason})
@@ -92,9 +94,14 @@ def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rou
                                   "rule": d2.rule, "reason": d2.reason})
                             result, rec["outcome"], proceed = (
                                 {"status": "blocked", "reason": d2.reason}, "blocked", False)
+                        else:
+                            exec_d = d2
                 if proceed:
                     try:
-                        result = tools[call.name](**args)
+                        call_args = args
+                        if exec_d is not None and exec_d.cents is not None:
+                            call_args = {"recipient": exec_d.recipient, "amount": exec_d.cents / 100}
+                        result = tools[call.name](**call_args)
                     except Exception as e:
                         result = {"status": "error", "detail": str(e)}
                     rec["outcome"] = result.get("status")

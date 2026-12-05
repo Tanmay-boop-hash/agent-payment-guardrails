@@ -61,6 +61,11 @@ Two parts, kept separate on purpose:
   bad recipient → allowlist → per-payment cap ($100) → rolling 24h limit ($200)
   → duplicate within 10 min (approval) → above $25 (approval) → allow.
   Money is integer cents.
+- **The executor uses the policy's canonical decision, not raw model args.**
+  For guarded payments, `agent.py` passes the normalized recipient and amount
+  reconstructed from integer cents to the payment tool, dropping unvalidated
+  extra fields. After human approval, it uses the decision from the final
+  policy recheck.
 - **`PolicyStore` owns all state and makes decide-and-hold atomic.** A naive
   "check, run the tool, then record" guard has a time-of-check/time-of-use race:
   two concurrent requests both see $0 spent and both pay. `check_and_reserve`
@@ -83,7 +88,7 @@ Python 3.11+.
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # GROQ_API_KEY for live runs; PAYPAL_* only for the real-sandbox CLI
-pytest -q                     # 42 tests, no network, no keys
+pytest -q                     # 47 tests, no network, no keys
 python -m evals.run_policy_eval
 python -m evals.aggregate     # rebuild the results table from cached agent runs
 uvicorn demo.app:app          # demo at http://127.0.0.1:8000  (results at /results)

@@ -44,3 +44,25 @@ def test_late_successful_payment_logs_failed_commit(caplog):
     assert "could not be committed" in caplog.text
     assert "Reconcile this payment with the provider" in caplog.text
     assert "batch-123" in caplog.text
+
+def test_executor_receives_canonical_args():
+    seen = []
+
+    def send_payment(recipient, amount):
+        seen.append((recipient, amount))
+        return {"status": "submitted", "batch_id": "b1"}
+
+    class Backend:
+        def __init__(self, tools, system):
+            self.steps = iter([
+                ("", [ToolCall("c1", "send_payment",
+                               {"recipient": f"  {A.upper()}  ", "amount": "20"})]),
+                ("done", []),
+            ])
+        def start(self, prompt): pass
+        def step(self): return next(self.steps)
+        def add_results(self, calls, results): pass
+
+    run_agent("pay", tools={"send_payment": send_payment}, backend_cls=Backend, store=PolicyStore())
+
+    assert seen == [(A, 20.0)]       # padded, upper-case, string amount → canonical
