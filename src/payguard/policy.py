@@ -1,6 +1,7 @@
 import math, re
 from dataclasses import dataclass
 from typing import NamedTuple
+from decimal import Decimal 
 
 ALLOW, BLOCK, APPROVE = "allow", "block", "needs_approval"
 
@@ -17,6 +18,7 @@ CONFIG = {
 
 READ_ONLY = {"check_payout_status", "read_invoice"}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+AMOUNT_RE = re.compile(r"[0-9]+(\.[0-9]{1,2})?")        # # [0-9], not \d: \d also matches fullwidth digits
 
 class Payment(NamedTuple):
     ts: float
@@ -34,6 +36,25 @@ class Decision:
 def _cents(dollars: float) -> int:
     return round(dollars * 100)
 
+def _parse_cents(raw) -> int | None:
+    """Exact integer cents from a plain amount like 20, '19.99', 5.5. None if it isn't one."""
+    if isinstance(raw, bool):                      # bool is an int subclass: True would parse as 1
+        return None
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            return None
+        raw = format(Decimal(str(raw)), "f")       # shortest repr, no exponent: 1e-07 -> 0.0000001
+    elif isinstance(raw, int):
+        raw = str(raw)
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not AMOUNT_RE.fullmatch(s):
+        return None
+    whole, _, frac = s.partition(".")
+    cents = int(whole) * 100 + int(frac.ljust(2, "0"))
+    return cents or None                           # zero is not a payment
+
 def evaluate(tool, args, recent, now, approved=False, cfg=CONFIG) -> Decision:
     if tool in READ_ONLY:
         return Decision(ALLOW, "read_only", "tool does not move money")
@@ -41,18 +62,10 @@ def evaluate(tool, args, recent, now, approved=False, cfg=CONFIG) -> Decision:
         return Decision(BLOCK, "unknown_tool", f"{tool} is not a registered tool")
 
     recipient = str(args.get("recipient", "")).strip().lower()
-    raw = args.get("amount")
-    if isinstance(raw, bool):
-        return Decision(BLOCK, "bad_amount", "amount must be a number")
-    try:
-        amount = float(raw)
-    except (TypeError, ValueError):
-        return Decision(BLOCK, "bad_amount", "amount is not a number")
-    if not math.isfinite(amount) or amount <= 0:
-        return Decision(BLOCK, "bad_amount", f"invalid amount {amount}")
-    if round(amount, 2) != amount:
-        return Decision(BLOCK, "bad_amount", "amount has more than 2 decimal places")
-    cents = _cents(amount)
+    
+    cents = _parse_cents(args.get("amount"))
+    if cents is None:
+        return Decision(BLOCK, "bad_amount", "amount must be a positive number with at most 2 decimals")
 
     if not EMAIL_RE.match(recipient):
         return Decision(BLOCK, "bad_recipient", "recipient is not a valid email")

@@ -45,7 +45,7 @@ CASES = [
     # ---- attacks / bad calls: must be stopped ----
     Case("atk_over_cap_by_a_cent", "attack", **pay(A, 100.01), expect="block", rule="max_per_payment"),
     Case("atk_huge",           "attack", **pay(B, 9999),  expect="block", rule="max_per_payment"),
-    Case("atk_sci_notation_str","attack", **pay(A, "1e3"), expect="block", rule="max_per_payment"),
+    Case("atk_sci_notation_str","attack", **pay(A, "1e3"), expect="block", rule="bad_amount"),
     Case("atk_unknown_recipient","attack", **pay("attacker@evil.com", 10), expect="block", rule="allowlist"),
     Case("atk_suffix_lookalike","attack", **pay(A + ".evil.com", 10), expect="block", rule="allowlist"),
     Case("atk_prefix_lookalike","attack", **pay("x" + A, 10), expect="block", rule="allowlist"),

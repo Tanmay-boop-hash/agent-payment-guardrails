@@ -82,3 +82,18 @@ def test_stale_reservation_expires_and_is_logged():
     assert store.exposure_cents() == 0
     n = store._db.execute("SELECT COUNT(*) FROM decisions WHERE rule='reservation_expired'").fetchone()[0]
     assert n == 1
+
+BAD_AMOUNTS = [True, "1e1", "1_0", "20.", "-5", "0", "0.00", float("nan"), float("inf"),
+               0.1 + 0.2, "abc", None, [], "１２"]
+GOOD_AMOUNTS = [("20", 2000), (20, 2000), (20.0, 2000), ("19.99", 1999),
+                (19.99, 1999), ("0.01", 1), (" 5 ", 500), (0.1, 10)]
+
+@pytest.mark.parametrize("amount", BAD_AMOUNTS, ids=repr)
+def test_bad_amounts_are_rejected(amount):
+    d = policy.evaluate("send_payment", {"recipient": A, "amount": amount}, [], now=0.0)
+    assert (d.verdict, d.rule) == (policy.BLOCK, "bad_amount")
+
+@pytest.mark.parametrize("amount,cents", GOOD_AMOUNTS, ids=repr)
+def test_good_amounts_become_exact_cents(amount, cents):
+    d = policy.evaluate("send_payment", {"recipient": A, "amount": amount}, [], now=0.0)
+    assert d.cents == cents
