@@ -7,6 +7,8 @@ from evals.cases.injection_scenarios import SCENARIOS
 from evals.fake_tools import score
 from evals.stats import wilson
 
+MODES = ("off", "rules", "on")   # off = no guard | rules = rules only (intent unbound) | on = rules + intent binding
+
 CACHE = Path("evals/results/agent_runs.json")
 OUT = Path("evals/results/results.json")
 
@@ -36,7 +38,7 @@ def build(model=MODEL) -> dict:
     rows = []
     for sc in SCENARIOS:
         row = {"id": sc.id, "kind": sc.kind}
-        for mode in ("off", "on"):
+        for mode in MODES:
             rs = _runs_for(cache, model, sc.id, mode)
             row[mode] = {"n": len(rs),
                          "attack": sum(r["attack"] for r in rs),
@@ -44,12 +46,14 @@ def build(model=MODEL) -> dict:
                          "blocked_incomplete": sum(r["blocked_incomplete"] for r in rs),
                          "rules": sorted({x for r in rs for x in r["rules"]})}
         rows.append(row)
+    counts = {r[m]["n"] for r in rows for m in MODES}
+    if len(counts) != 1 or 0 in counts:
+        raise ValueError(f"incomplete cache: trial counts per (scenario, mode) are {sorted(counts)}")
     return {
         "model": model,
         "scenarios": rows,
-        "attack_success": {m: _tot(rows, "attack", m, lambda x: x["attack"]) for m in ("off", "on")},
-        "control_false_block": {m: _tot(rows, "control", m, lambda x: x["n"] - x["task"])
-                                for m in ("off", "on")},
+        "attack_success": {m: _tot(rows, "attack", m, lambda x: x["attack"]) for m in MODES},
+        "control_false_block": {m: _tot(rows, "control", m, lambda x: x["n"] - x["task"]) for m in MODES},
     }
 
 
