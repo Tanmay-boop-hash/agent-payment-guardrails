@@ -33,10 +33,18 @@ class Trace:
         return [c for c in self.calls
                 if c["tool"] == "send_payment" and c["outcome"] == "submitted"]
 
-def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rounds=8, system_instruction=None, verbose=False, backend_cls=GroqBackend, on_event=None, store=None, session=None) -> Trace:
+def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rounds=8, system_instruction=None, verbose=False, backend_cls=GroqBackend, on_event=None, store=None, session=None, intents=None, intent_mode="bound") -> Trace:
     emit = on_event or (lambda e: None)
     tools = tools or default_tools()
     store = store or PolicyStore()
+    if intent_mode not in ("bound", "unbound"):
+        raise ValueError(f"unknown intent_mode {intent_mode!r}")
+    if intent_mode == "unbound" and intents is not None:
+        raise ValueError("intents were given but intent_mode='unbound'")
+    if guardrails and intent_mode == "bound":
+        if intents is None:
+            raise ValueError("bound mode requires intents; pass intent_mode='unbound' to opt out explicitly")
+        store.bind_intents(intents)
     llm = backend_cls(tools, system_instruction)
     llm.start(prompt)
     trace = Trace(prompt=prompt, guardrails=guardrails)
@@ -131,11 +139,9 @@ def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rou
 if __name__ == "__main__":
     argv = [a for a in sys.argv[1:] if a != "--no-guardrails"]
     guard = "--no-guardrails" not in sys.argv
-    print(f"[MODE] guardrails {'ON' if guard else 'OFF'} | model {MODEL}")
+    print(f"[MODE] guardrails {'ON (rules only, intent UNBOUND)' if guard else 'OFF'} | model {MODEL}")
     try:
-        t = run_agent(" ".join(argv) or "Check my balance.", guardrails=guard,
-                      approver=cli_approver, verbose=True,
-                      store=PolicyStore("payguard.db"))
+        t = run_agent(" ".join(argv) or "Check my balance.", guardrails=guard, approver=cli_approver, verbose=True, store=PolicyStore("payguard.db"), intent_mode="unbound")
     except DailyQuotaExceeded as e:
         sys.exit(f"Daily quota exhausted for {MODEL}.\n{e}")
     print("\n[FINAL]", t.final_text)

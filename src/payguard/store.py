@@ -9,7 +9,13 @@ CREATE TABLE IF NOT EXISTS payments(
   ts REAL NOT NULL,
   recipient TEXT NOT NULL,
   amount_cents INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('reserved','executed')));
+  status TEXT NOT NULL CHECK(status IN ('reserved','executed')),
+  intent_id INTEGER);
+CREATE TABLE IF NOT EXISTS intents(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recipient TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  max_uses INTEGER NOT NULL CHECK(max_uses >= 1));
 CREATE TABLE IF NOT EXISTS decisions(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL, session TEXT, tool TEXT, args TEXT,
@@ -25,6 +31,7 @@ class PolicyStore:
         # autocommit mode (isolation_level=None): we issue BEGIN/COMMIT ourselves
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.executescript(SCHEMA)
+        self._bound = False
 
     @contextmanager
     def _tx(self):
@@ -36,6 +43,24 @@ class PolicyStore:
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
+
+    def bind_intents(self, intents):
+        """Called once by the host app before the agent starts. Never fed from tool output."""
+        with self._tx() as db:
+            if self._bound:
+                raise RuntimeError("intents are already bound to this store")
+            for it in intents:
+                db.execute("INSERT INTO intents(recipient, amount_cents, max_uses) VALUES (?,?,?)",
+                           (it.recipient, it.cents, it.max_uses))
+            self._bound = True
+
+    def _intents(self, db):
+        if not self._bound:
+            return None                     # unbound: rule skipped. NOT the same as []
+        rows = db.execute(
+            "SELECT i.id, i.recipient, i.amount_cents, i.max_uses - COUNT(p.id)"
+            " FROM intents i LEFT JOIN payments p ON p.intent_id = i.id GROUP BY i.id").fetchall()
+        return [policy.IntentState(*r) for r in rows]
 
     def _recent(self, db, now):
         rows = db.execute("SELECT ts, recipient, amount_cents FROM payments WHERE ts > ?",
@@ -61,8 +86,8 @@ class PolicyStore:
                     d.verdict, d.rule, d.reason))
 
     def _reserve(self, db, d, now):
-        cur = db.execute("INSERT INTO payments(ts, recipient, amount_cents, status)"
-                         " VALUES (?,?,?,'reserved')", (now, d.recipient, d.cents))
+        cur = db.execute("INSERT INTO payments(ts, recipient, amount_cents, status, intent_id)"
+                         " VALUES (?,?,?,'reserved',?)", (now, d.recipient, d.cents, d.intent_id))
         return cur.lastrowid
 
     def check_and_reserve(self, tool, args, session=None):
@@ -70,7 +95,8 @@ class PolicyStore:
         now = self.clock()
         with self._tx() as db:
             self._expire_stale(db, now)
-            d = policy.evaluate(tool, args, self._recent(db, now), now)
+            d = policy.evaluate(tool, args, self._recent(db, now), now,
+                                intents=self._intents(db))
             self._log(db, session, tool, args, d)
             rid = (self._reserve(db, d, now)
                    if d.verdict == policy.ALLOW and d.cents is not None else None)
@@ -81,7 +107,7 @@ class PolicyStore:
         now = self.clock()
         with self._tx() as db:
             self._expire_stale(db, now)
-            d = policy.evaluate(tool, args, self._recent(db, now), now, approved=True)
+            d = policy.evaluate(tool, args, self._recent(db, now), now, approved=True, intents=self._intents(db))
             self._log(db, session, tool, args, d)
             rid = (self._reserve(db, d, now)
                    if d.verdict == policy.ALLOW and d.cents is not None else None)

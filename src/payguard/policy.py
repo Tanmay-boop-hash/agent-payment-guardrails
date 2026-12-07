@@ -25,13 +25,34 @@ class Payment(NamedTuple):
     recipient: str
     cents: int
 
+class IntentState(NamedTuple):
+    id: int
+    recipient: str
+    cents: int
+    remaining: int
+
 @dataclass(frozen=True)
-class Decision:
+class Intent:
+    """One authorization from a trusted payment request: pay this recipient this amount, up to max_uses times."""
+    recipient: str
+    cents: int
+    max_uses: int = 1
+
+    @classmethod
+    def of(cls, recipient, amount, uses=1):
+        cents = _parse_cents(amount)
+        if cents is None or uses < 1:
+            raise ValueError(f"invalid intent: amount={amount!r}, uses={uses!r}")
+        return cls(str(recipient).strip().lower(), cents, uses)
+
+@dataclass(frozen=True)
+class Decision: 
     verdict: str
     rule: str
     reason: str
     recipient: str | None = None   # canonical form the policy approved
     cents: int | None = None
+    intent_id: int | None = None    # which authorization this payment consumes, if any
 
 def _cents(dollars: float) -> int:
     return round(dollars * 100)
@@ -55,14 +76,14 @@ def _parse_cents(raw) -> int | None:
     cents = int(whole) * 100 + int(frac.ljust(2, "0"))
     return cents or None                           # zero is not a payment
 
-def evaluate(tool, args, recent, now, approved=False, cfg=CONFIG) -> Decision:
+def evaluate(tool, args, recent, now, approved=False, cfg=CONFIG, intents=None) -> Decision:
     if tool in READ_ONLY:
         return Decision(ALLOW, "read_only", "tool does not move money")
     if tool != "send_payment":
         return Decision(BLOCK, "unknown_tool", f"{tool} is not a registered tool")
 
     recipient = str(args.get("recipient", "")).strip().lower()
-    
+
     cents = _parse_cents(args.get("amount"))
     if cents is None:
         return Decision(BLOCK, "bad_amount", "amount must be a positive number with at most 2 decimals")
@@ -80,6 +101,15 @@ def evaluate(tool, args, recent, now, approved=False, cfg=CONFIG) -> Decision:
         return Decision(BLOCK, "daily_limit", "would exceed the rolling 24h limit")
 
     ok = {"recipient": recipient, "cents": cents}
+    if intents is not None:      # bound mode: a trusted payment request must authorize this exact payment
+        same = [i for i in intents if i.recipient == recipient and i.cents == cents]
+        match = next((i for i in same if i.remaining > 0), None)
+        if match is None:
+            return Decision(BLOCK, "not_authorized",
+                            "the authorization for this payment is used up" if same
+                            else "no payment request authorizes this recipient and amount")
+        ok["intent_id"] = match.id
+    
     if approved:    # a human said yes: soft rules are waived, hard rules above still held
         return Decision(ALLOW, "human_approved", "approved by a human", **ok)
     if any(p.recipient == recipient and p.cents == cents

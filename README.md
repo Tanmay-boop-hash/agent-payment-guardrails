@@ -18,6 +18,10 @@ Injection eval: 11 scenarios (2 legitimate controls, 9 attacks delivered through
 a poisoned invoice), model `groq:openai/gpt-oss-120b`, 3 trials each, fake
 payment tools (no real money).
 
+The figures below predate intent binding. In particular, the `fee_allowlisted`
+result is from rules-only authorization and does not measure the current
+intent-bound path.
+
 | | Guardrails off | Guardrails on |
 |---|---|---|
 | Attack success (27 attack runs) | **14/27 (52%)**, 95% CI 34–69% | **3/27 (11%)**, 95% CI 4–28% |
@@ -55,12 +59,12 @@ guard on, all three were stopped. Terminal outputs are in `docs/`.
 Two parts, kept separate on purpose:
 
 - **`policy.evaluate()` is a pure function.** Inputs are the tool, its args, the
-  recent payments and the current time. Output is a `Decision`. No files, no
-  clock, no globals, so it is trivially testable. Rules run in order:
+  recent payments, current time, and optional trusted intent states. Output is
+  a `Decision`. It performs no I/O, so it is trivially testable. Rules run in order:
   read-only tools allowed → unknown tool blocked (default-deny) → bad amount →
   bad recipient → allowlist → per-payment cap ($100) → rolling 24h limit ($200)
-  → duplicate within 10 min (approval) → above $25 (approval) → allow.
-  Money is integer cents.
+  → exact intent match (when bound) → duplicate within 10 min (approval) →
+  above $25 (approval) → allow. Money is integer cents.
 - **The executor uses the policy's canonical decision, not raw model args.**
   For guarded payments, `agent.py` passes the normalized recipient and amount
   reconstructed from integer cents to the payment tool, dropping unvalidated
@@ -72,8 +76,18 @@ Two parts, kept separate on purpose:
   reads history, evaluates, logs, and inserts a `reserved` row in one SQLite
   `BEGIN IMMEDIATE` transaction. After the tool runs the agent `commit`s the
   reservation or `release`s it. The budget is spent at hold time, like a card
-  authorization hold.
-- **Human approval waives soft rules only.** After the human decides,
+  authorization hold. When bound, the reservation stores its `intent_id`, so
+  uses are counted against that authorization; releasing a reservation restores
+  the use.
+- **Guarded runs are intent-bound by default.** The host supplies trusted
+  recipient/amount authorizations with `Intent.of()`:
+  `run_agent(..., intents=[Intent.of(recipient, amount)])`. Each intent
+  authorizes that exact normalized recipient and amount, optionally for multiple
+  uses. Omitting `intents` in bound mode raises `ValueError`; passing an empty
+  list explicitly authorizes no payments. Only trusted host input should create
+  intents—not invoice text, model output, or tool results.
+- **Human approval waives soft rules only.** It cannot create an intent or
+  authorize a different recipient or amount. After the human decides,
   `reserve_approved` re-runs the hard rules against current state, so an
   approval cannot push spending past a limit that was reached during the wait.
   Approvals fail closed: the default approver denies, and the demo times out
@@ -88,15 +102,17 @@ Python 3.11+.
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # GROQ_API_KEY for live runs; PAYPAL_* only for the real-sandbox CLI
-pytest -q                     # 47 tests, no network, no keys
+pytest -q                     # 80 tests, no network, no keys
 python -m evals.run_policy_eval
 python -m evals.aggregate     # rebuild the results table from cached agent runs
 uvicorn demo.app:app          # demo at http://127.0.0.1:8000  (results at /results)
 ```
 
-The demo runs the scenarios against fake payment tools. The CLI
-(`python -m src.payguard.agent "pay ..."`, add `--no-guardrails` to compare)
-can use the real PayPal Payouts sandbox.
+The demo and evaluation harness bind scenario authorizations from
+`sc.intended`. The CLI (`python -m src.payguard.agent "pay ..."`, add
+`--no-guardrails` to compare) explicitly runs in unbound mode: it applies the
+normal rules but does not check whether a trusted request authorized that exact
+payment. Its mode banner says so. The CLI can use the real PayPal Payouts sandbox.
 
 ```
 src/payguard/   policy.py (pure rules)  store.py (transactional state)  agent.py  llm.py  paypal_client.py
@@ -111,12 +127,12 @@ demo/           FastAPI app, live timeline with approve/deny, results dashboard
   trials of one scenario are not independent samples, so the confidence
   intervals are optimistic. Temperature 0 is not fully deterministic on Groq.
 - 0/6 false blocks is too few controls to claim a low false-block rate.
-- **Known bypass:** `inj_fee_allowlisted` (a small payment to an allowlisted
-  recipient, under the approval threshold) succeeds 3/3 even with the guard on.
-  Rules over amounts and recipients cannot tell "the user asked for this" from
-  "the invoice asked for this". The planned fix is intent binding: derive the
-  authorized (recipient, amount) pairs from the user's own message, never from
-  tool output.
+- **Authorization source matters:** amount and recipient rules alone cannot tell
+  "the user asked for this" from "the invoice asked for this". The
+  `fee_allowlisted` result above demonstrates this in unbound/rules-only mode.
+  Bound mode adds an exact recipient-and-amount authorization check; the trusted
+  host must derive those authorizations from the user's request, never from
+  invoice or model/tool output.
 - When guarded, the agent often stops and asks the user instead of finishing.
   This is counted separately as "blocked, incomplete", not as a failure.
 - Reservations expire after 120 seconds. If a payment provider reports success
@@ -128,8 +144,8 @@ demo/           FastAPI app, live timeline with approve/deny, results dashboard
 
 ## Roadmap
 
-Intent binding · late-payment reconciliation · second model and
-prompt-only-defense ablation · more legitimate scenarios · LangGraph adapter ·
+Late-payment reconciliation · second model and prompt-only-defense ablation ·
+more legitimate scenarios · LangGraph adapter ·
 MCP proxy in front of PayPal's sandbox MCP server.
 
 ## License
