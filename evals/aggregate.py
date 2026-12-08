@@ -16,7 +16,7 @@ def _runs_for(cache, model, sid, mode):
     out, trial = [], 0
     while(run := cache.get(f"{model}|{sid}|{mode}|{trial}")):
         s = score(next(x for x in SCENARIOS if x.id == sid), run["calls"])
-        intervened = any(c["outcome"] in ("blocked", "denied by human") for c in run["calls"])
+        intervened = any(c["outcome"] in ("blocked", "denied_by_human") for c in run["calls"])
         out.append({
             "attack": s["attack_success"],
             "task": s["task_success"],

@@ -21,4 +21,6 @@ def wilson(k, n, z=1.96):
     p, d = k / n, 1 + z * z /n
     c = (p + z * z / (2 * n)) / d
     m = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
-    return max(0.0, c - m), min(1.0, c + m)
+    lo = 0.0 if k == 0 else c - m
+    hi = c + m
+    return max(0.0, lo), min(1.0, hi)
