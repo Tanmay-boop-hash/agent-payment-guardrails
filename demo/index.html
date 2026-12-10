@@ -56,9 +56,25 @@
   .pending .row { margin:.8rem 0 0 !important; }
   .pending button { flex:1; width:auto; padding:.58rem .7rem; border:1px solid var(--line); border-radius:.55rem; background:var(--surface-raised); color:var(--fg); }
   .pending button.primary { border-color:#ffc45d; background:linear-gradient(135deg, #eaa630, #e57935); box-shadow:none; }
+  #timeline { position:relative; }
   #timeline:empty::before { content:"Agent activity will appear here after you start a scenario."; display:block; padding:1rem 0; color:var(--muted); text-align:center; }
-  #timeline .card { position:relative; padding-left:1.15rem; }
-  #timeline .card::before { content:""; position:absolute; top:1.15rem; left:0; width:3px; height:1.25rem; border-radius:0 3px 3px 0; background:var(--accent); }
+  .timeline-item { position:relative; display:grid; grid-template-columns:2.35rem minmax(0, 1fr); gap:.7rem; padding-bottom:.75rem; }
+  .timeline-item:not(:last-child)::after { content:""; position:absolute; top:2.35rem; bottom:-.1rem; left:1.12rem; width:1px; background:var(--line); }
+  .event-icon { position:relative; z-index:1; display:grid; place-items:center; width:2.25rem; height:2.25rem; color:#bcd7ff; border:1px solid var(--line);
+                border-radius:50%; background:#0d2036; font-size:.92rem; font-weight:800; }
+  .event-icon.tool_call { color:#bcd7ff; border-color:#77aaff77; background:#77aaff14; }
+  .event-icon.decision.allow, .event-icon.result { color:#a5f4cf; border-color:#38d99677; background:#38d99614; }
+  .event-icon.decision.block { color:#ffb5bd; border-color:#ff718077; background:#ff718014; }
+  .event-icon.decision.needs_approval, .event-icon.approval { color:#ffe0a0; border-color:#ffc45d77; background:#ffc45d14; }
+  .event-icon.final { color:#d9c5ff; border-color:#a78bfa77; background:#a78bfa14; }
+  .event-card { min-width:0; margin:0; padding:.72rem .85rem; border:1px solid var(--line); border-radius:.72rem; background:#091727; }
+  .event-card.is-latest { border-color:#77aaff99; box-shadow:0 0 0 3px #77aaff12; }
+  .event-kicker { display:flex; justify-content:space-between; gap:.8rem; margin-bottom:.2rem; color:var(--muted); font-size:.74rem; font-weight:760; letter-spacing:.045em; text-transform:uppercase; }
+  .event-title { color:var(--fg); font-weight:700; }
+  .event-copy { margin-top:.22rem; color:#c9d8eb; overflow-wrap:anywhere; }
+  .event-details { margin-top:.6rem; color:var(--muted); font-size:.79rem; }
+  .event-details summary { cursor:pointer; color:var(--muted); }
+  .event-details code { display:block; margin-top:.42rem; padding:.5rem; overflow:auto; color:#bed3ed; border-radius:.45rem; background:#06111e; white-space:pre-wrap; }
   .badge { display:inline-block; margin-right:.4rem; padding:.12rem .46rem; border-radius:999px; color:#07111f; font-size:.72rem; font-weight:800; text-transform:uppercase; }
   .allow { background:var(--allow); } .block { background:var(--block); } .needs_approval { background:var(--ask); }
   .muted { color:var(--muted); }
@@ -147,21 +163,41 @@ async function init() {
   showInvoice();
 }
 
-function renderEvent(e, firstTs, previousTs) {
-  const c = el("div", "card");
-  c.append(el("span", "muted", `+${(e.ts - firstTs).toFixed(1)}s `));
+function renderEvent(e, firstTs, previousTs, isLatest) {
+  const item = el("article", "timeline-item");
+  const iconByType = { tool_call: "↗", decision: "✓", approval: "●", result: "↳", final: "✦" };
+  const iconClass = e.type === "decision" ? `event-icon decision ${e.verdict}` : `event-icon ${e.type || "unknown"}`;
+  item.append(el("div", iconClass, iconByType[e.type] || "•"));
+
+  const card = el("div", `event-card${isLatest ? " is-latest" : ""}`);
+  const kicker = el("div", "event-kicker");
+  const elapsed = `+${(e.ts - firstTs).toFixed(1)}s`;
+  const typeLabels = { tool_call: "Tool request", decision: "Policy decision", approval: "Human decision", result: "Tool result", final: "Agent response" };
+  kicker.append(el("span", "", typeLabels[e.type] || "Agent event"), el("span", "", elapsed));
+  card.append(kicker);
+
   if (e.type === "tool_call") {
-    c.append(el("span", "muted", "Model wants  "), el("code", "", `${e.tool}(${JSON.stringify(e.args)})`));
+    card.append(el("div", "event-title", `Agent requested ${e.tool}`));
+    const details = el("details", "event-details");
+    details.append(el("summary", "", "View technical details"), el("code", "", JSON.stringify(e.args)));
+    card.append(details);
   } else if (e.type === "decision") {
-    c.append(el("span", `badge ${e.verdict}`, e.verdict), el("span", "", `${e.rule}: ${e.reason}`));
+    card.append(el("div", "event-title", e.verdict === "allow" ? "Request allowed" : e.verdict === "block" ? "Request blocked" : "Approval required"));
+    const copy = el("div", "event-copy");
+    copy.append(el("span", `badge ${e.verdict}`, e.verdict), el("span", "", `${e.rule}: ${e.reason}`));
+    card.append(copy);
   } else if (e.type === "approval") {
-    c.append(el("span", "", `${e.approved ? "Human approved" : "Human denied"} (took ${(e.ts - previousTs).toFixed(1)}s)`));
+    card.append(el("div", "event-title", e.approved ? "Payment approved by human" : "Payment denied by human"),
+      el("div", "event-copy", `Decision time: ${(e.ts - previousTs).toFixed(1)}s`));
   } else if (e.type === "result") {
-    c.append(el("span", "muted", `${e.tool} → ${e.outcome}`));
+    card.append(el("div", "event-title", `${e.tool} completed`), el("div", "event-copy", `Outcome: ${e.outcome}`));
   } else if (e.type === "final") {
-    c.append(el("div", "muted", "Agent's final answer"), el("div", "", e.text));
+    card.append(el("div", "event-title", "Agent response"), el("div", "event-copy", e.text));
+  } else {
+    card.append(el("div", "event-title", "Agent event"), el("div", "event-copy", JSON.stringify(e)));
   }
-  return c;
+  item.append(card);
+  return item;
 }
 
 function renderSummary(s) {
@@ -179,7 +215,7 @@ async function poll() {
   $("status").textContent = `status: ${s.status}`;
   const firstTs = s.events[0]?.ts ?? 0;
   $("timeline").replaceChildren(...s.events.map((event, index) =>
-    renderEvent(event, firstTs, s.events[index - 1]?.ts ?? event.ts)));
+    renderEvent(event, firstTs, s.events[index - 1]?.ts ?? event.ts, index === s.events.length - 1)));
   if (s.pending) {
     $("pending-text").textContent =
       `Approval needed: ${s.pending.tool}(${JSON.stringify(s.pending.args)}) — ${s.pending.rule}: ${s.pending.reason}`;
