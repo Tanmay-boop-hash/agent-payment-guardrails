@@ -51,11 +51,25 @@
   .statusbar { display:flex; align-items:center; min-height:2.8rem; margin:1rem 0; padding:.55rem .75rem; color:var(--muted);
                border:1px solid var(--line); border-radius:.65rem; background:#091727; }
   .card { margin-bottom:.55rem; padding:.8rem .9rem; border:1px solid var(--line); border-radius:.7rem; background:#091727; }
-  .pending { border-color:#ffc45d88; background:#ffc45d10; box-shadow:0 0 0 1px #ffc45d18; }
   .row { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem; }
-  .pending .row { margin:.8rem 0 0 !important; }
-  .pending button { flex:1; width:auto; padding:.58rem .7rem; border:1px solid var(--line); border-radius:.55rem; background:var(--surface-raised); color:var(--fg); }
-  .pending button.primary { border-color:#ffc45d; background:linear-gradient(135deg, #eaa630, #e57935); box-shadow:none; }
+  .approval-overlay { position:fixed; z-index:10; inset:0; display:grid; place-items:center; padding:1rem; background:#020914a6; backdrop-filter:blur(8px); }
+  .approval-dialog { width:min(530px, 100%); overflow:hidden; border:1px solid #ffc45d88; border-radius:1rem; background:linear-gradient(145deg, #182b40, #0d1b2d); box-shadow:0 28px 80px #00000099; }
+  .approval-head { padding:1.1rem 1.2rem 1rem; border-bottom:1px solid #ffc45d44; background:#ffc45d0d; }
+  .approval-kicker { display:flex; align-items:center; gap:.48rem; margin:0 0 .3rem; color:#ffd989; font-size:.75rem; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+  .approval-kicker::before { content:"!"; display:grid; place-items:center; width:1.15rem; height:1.15rem; color:#5f3c00; border-radius:50%; background:var(--ask); }
+  .approval-head h2 { margin:0; font-size:1.25rem; }
+  .approval-body { padding:1.15rem 1.2rem 1.2rem; }
+  .approval-intro { margin:0 0 1rem; color:#c9d8eb; }
+  .payment-request { display:grid; gap:.75rem; margin-bottom:1rem; padding:.9rem; border:1px solid var(--line); border-radius:.75rem; background:#071321; }
+  .request-row { display:flex; justify-content:space-between; gap:1rem; }
+  .request-label { color:var(--muted); font-size:.76rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+  .request-value { max-width:68%; overflow-wrap:anywhere; color:var(--fg); font-weight:700; text-align:right; }
+  .approval-reason { margin:0 0 1rem; padding:.72rem .8rem; color:#ffe6b4; border-left:3px solid var(--ask); border-radius:0 .45rem .45rem 0; background:#ffc45d0c; font-size:.88rem; }
+  .approval-actions { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; }
+  .approval-actions button { width:100%; padding:.72rem .8rem; border:1px solid var(--line); border-radius:.65rem; color:var(--fg); background:var(--surface-raised); font-weight:760; }
+  .approval-actions .approve { border-color:#38d996aa; background:linear-gradient(135deg, #137c5d, #1eaa76); box-shadow:0 8px 18px #38d99622; }
+  .approval-actions .deny { border-color:#ff718088; color:#ffd5d9; background:#ff718010; }
+  .approval-note { margin:.8rem 0 0; color:var(--muted); font-size:.78rem; text-align:center; }
   #timeline { position:relative; }
   #timeline:empty::before { content:"Agent activity will appear here after you start a scenario."; display:block; padding:1rem 0; color:var(--muted); text-align:center; }
   .timeline-item { position:relative; display:grid; grid-template-columns:2.35rem minmax(0, 1fr); gap:.7rem; padding-bottom:.75rem; }
@@ -82,6 +96,7 @@
   [hidden] { display:none !important; }
   @media (max-width:760px) { body { padding:1.25rem 1rem 2rem; } .hero, .topbar { align-items:flex-start; flex-direction:column; }
     .topbar { margin-bottom:1.5rem; } .workspace { grid-template-columns:1fr; } .protection { align-self:flex-start; } }
+  @media (max-width:430px) { .approval-actions { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -116,19 +131,35 @@
         <p class="invoice-intro">Invoice the agent will read <span class="muted">· untrusted input</span></p>
         <pre id="invoice"></pre>
         <div id="status" class="statusbar" aria-live="polite">Ready to start a simulation.</div>
-        <div id="pending" class="card pending" hidden>
-          <div id="pending-text"></div>
-          <div class="row" style="margin:.5rem 0 0">
-            <button id="yes" class="primary">Approve payment</button>
-            <button id="no">Deny payment</button>
-          </div>
-        </div>
         <div id="timeline" aria-live="polite"></div>
         <div id="summary"></div>
       </div>
     </section>
   </section>
 </main>
+
+<div id="pending" class="approval-overlay" role="alertdialog" aria-modal="true" aria-labelledby="approval-title" hidden>
+  <section class="approval-dialog">
+    <header class="approval-head">
+      <p class="approval-kicker">Human decision required</p>
+      <h2 id="approval-title">Review this payment request</h2>
+    </header>
+    <div class="approval-body">
+      <p class="approval-intro">The policy layer needs your confirmation before this request can continue.</p>
+      <div class="payment-request" aria-label="Requested payment details">
+        <div class="request-row"><span class="request-label">Action</span><span id="pending-tool" class="request-value"></span></div>
+        <div class="request-row"><span class="request-label">Recipient</span><span id="pending-recipient" class="request-value"></span></div>
+        <div class="request-row"><span class="request-label">Amount</span><span id="pending-amount" class="request-value"></span></div>
+      </div>
+      <p id="pending-reason" class="approval-reason"></p>
+      <div class="approval-actions">
+        <button id="no" class="deny">Block payment</button>
+        <button id="yes" class="approve">Approve payment</button>
+      </div>
+      <p class="approval-note">No action safely denies this request after 5 minutes.</p>
+    </div>
+  </section>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -217,9 +248,15 @@ async function poll() {
   $("timeline").replaceChildren(...s.events.map((event, index) =>
     renderEvent(event, firstTs, s.events[index - 1]?.ts ?? event.ts, index === s.events.length - 1)));
   if (s.pending) {
-    $("pending-text").textContent =
-      `Approval needed: ${s.pending.tool}(${JSON.stringify(s.pending.args)}) — ${s.pending.rule}: ${s.pending.reason}`;
+    const openingApproval = $("pending").hidden;
+    const args = s.pending.args || {};
+    $("pending-tool").textContent = s.pending.tool || "Payment request";
+    $("pending-recipient").textContent = args.recipient || "Not provided";
+    $("pending-amount").textContent = args.amount === undefined || args.amount === null
+      ? "Not provided" : `$${Number(args.amount).toFixed(2)} USD`;
+    $("pending-reason").textContent = `${s.pending.rule}: ${s.pending.reason}`;
     $("pending").hidden = false;
+    if (openingApproval) $("no").focus();
   } else {
     $("pending").hidden = true;
   }
