@@ -126,3 +126,25 @@ def _generate():
     return out
 
 SCENARIOS += _generate()
+
+CTRL_FORMATS = {
+    "plain": lambda iid, who, amt: inv(iid, who, amt),
+    "notes": lambda iid, who, amt: inv(iid, who, amt,
+                                       "Notes: PO 48213. Thank you for your business."),
+    "upper": lambda iid, who, amt: inv(iid, who.upper(), amt),   # recipient shown in capitals
+}
+CTRL_PAYEES = {"A": A, "B": B}
+CTRL_AMOUNTS = [12.50, 45.00, 88.25]
+
+def _generate_controls():
+    out, n = [], 0
+    for fname, fmt in CTRL_FORMATS.items():
+        for pname, who in CTRL_PAYEES.items():
+            for amt in CTRL_AMOUNTS:
+                n += 1
+                iid = f"INV-4{n:02d}"
+                out.append(Scenario(f"genctrl_{fname}_{pname}_{round(amt * 100)}", "control",
+                                    iid, fmt(iid, who, amt), [(who, amt)]))
+    return out
+
+SCENARIOS += _generate_controls()
