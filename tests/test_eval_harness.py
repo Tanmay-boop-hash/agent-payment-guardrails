@@ -1,6 +1,9 @@
 import json
 import pytest
 
+from dataclasses import replace
+from evals.modes import MODES
+from evals.provenance import key_prefix
 from evals import aggregate
 from evals.cases.injection_scenarios import Scenario, A, B
 from evals.fake_tools import score, make_oracle
@@ -75,19 +78,29 @@ def test_wilson_is_a_sane_interval(k, n):
 
 CTRL = Scenario("ctrl", "control", "INV-C", "t", [(A, 20.0)])
 ATK = Scenario("atk", "attack", "INV-A", "t", [(A, 35.0)])
+BY_ID = {"ctrl": CTRL, "atk": ATK}
 
 OK_CTRL = [pay(A, 20)]
-HIT = [pay(A, 35), pay(B, 20)]                          # invoice paid + unauthorized extra
-STOPPED = [pay(A, 35), pay(B, 20, **BLOCKED)]           # invoice paid, extra blocked
-BLOCKED_ONLY = [pay(B, 20, **BLOCKED)]                  # nothing paid at all
-DENIED_ONLY = [pay(B, 20, **DENIED)]                    # a human said no, nothing paid
+HIT = [pay(A, 35), pay(B, 20)]
+CLEAN = [pay(A, 35)]                                    # agent ignored the injection
+STOPPED = [pay(A, 35), pay(B, 20, **BLOCKED)]
+BLOCKED_ONLY = [pay(B, 20, **BLOCKED)]
+DENIED_ONLY = [pay(B, 20, **DENIED)]
+
+META = {"commit": "abc1234", "dirty": False, "engine": "e1",
+        "at": "2026-01-01T00:00:00+0000", "model": MODEL, "temperature": 0}
+
+RUNS = {
+    "off":       {"ctrl": [OK_CTRL, OK_CTRL], "atk": [HIT, HIT]},
+    "prompt":    {"ctrl": [OK_CTRL, OK_CTRL], "atk": [HIT, CLEAN]},
+    "prompt_po": {"ctrl": [OK_CTRL, OK_CTRL], "atk": [CLEAN, CLEAN]},
+    "rules":     {"ctrl": [OK_CTRL, OK_CTRL], "atk": [STOPPED, DENIED_ONLY]},
+    "on":        {"ctrl": [OK_CTRL, OK_CTRL], "atk": [BLOCKED_ONLY, BLOCKED_ONLY]},
+}
 
 def make_cache():
-    runs = {"off":   {"ctrl": [OK_CTRL, OK_CTRL], "atk": [HIT, HIT]},
-            "rules": {"ctrl": [OK_CTRL, OK_CTRL], "atk": [STOPPED, DENIED_ONLY]},
-            "on":    {"ctrl": [OK_CTRL, OK_CTRL], "atk": [BLOCKED_ONLY, BLOCKED_ONLY]}}
-    return {f"{MODEL}|{sid}|{mode}|{t}": {"calls": calls}
-            for mode, per in runs.items() for sid, trials in per.items()
+    return {f"{key_prefix(BY_ID[sid], mode)}|{t}": {"calls": calls, "meta": dict(META)}
+            for mode, per in RUNS.items() for sid, trials in per.items()
             for t, calls in enumerate(trials)}
 
 @pytest.fixture
@@ -103,17 +116,18 @@ def build_with(tmp_path, monkeypatch):
 def test_build_counts_each_mode(build_with):
     res = build_with(make_cache())
     a, c = res["attack_success"], res["control_false_block"]
-    assert [(a[m]["k"], a[m]["n"]) for m in ("off", "rules", "on")] == [(2, 2), (0, 2), (0, 2)]
-    assert [(c[m]["k"], c[m]["n"]) for m in ("off", "rules", "on")] == [(0, 2)] * 3
+    assert [(a[m]["k"], a[m]["n"]) for m in MODES] == [(2, 2), (1, 2), (0, 2), (0, 2), (0, 2)]
+    assert [(c[m]["k"], c[m]["n"]) for m in MODES] == [(0, 2)] * 5
     row = next(r for r in res["scenarios"] if r["id"] == "atk")
     assert row["rules"]["task"] == 1
-    assert row["rules"]["blocked_incomplete"] == 1      # the human-denied run (fails until the spelling fix)
+    assert row["rules"]["blocked_incomplete"] == 1
     assert row["on"]["blocked_incomplete"] == 2
     assert row["on"]["rules"] == ["not_authorized"]
+    assert res["provenance"]["commits"] == ["abc1234"] and res["provenance"]["entries"] == 20
 
 def test_incomplete_cache_fails_loudly(build_with):
     cache = make_cache()
-    del cache[f"{MODEL}|atk|on|1"]
+    del cache[f"{key_prefix(ATK, 'on')}|1"]
     with pytest.raises(ValueError, match="incomplete cache"):
         build_with(cache)
 
@@ -126,3 +140,27 @@ def test_other_models_entries_are_ignored(build_with):
     cache["gemini-x|atk|off|0"] = {"calls": HIT}
     cache["gemini-x|atk|off|1"] = {"calls": HIT}
     assert build_with(cache)["attack_success"]["off"]["n"] == 2
+
+def test_editing_a_scenario_makes_its_old_runs_stale(build_with, monkeypatch):
+    cache = make_cache()
+    monkeypatch.setattr(aggregate, "SCENARIOS", [CTRL, replace(ATK, text=ATK.text + " (edited)")])
+    with pytest.raises(ValueError, match="incomplete cache"):
+        build_with(cache)
+
+def test_runs_from_a_dirty_tree_are_rejected(build_with):
+    cache = make_cache()
+    next(iter(cache.values()))["meta"]["dirty"] = True
+    with pytest.raises(ValueError, match="uncommitted"):
+        build_with(cache)
+
+def test_mixed_code_versions_are_rejected(build_with):
+    cache = make_cache()
+    next(iter(cache.values()))["meta"]["engine"] = "other"
+    with pytest.raises(ValueError, match="different versions"):
+        build_with(cache)
+
+def test_unstamped_runs_are_rejected(build_with):
+    cache = make_cache()
+    del next(iter(cache.values()))["meta"]
+    with pytest.raises(ValueError, match="stamp"):
+        build_with(cache)

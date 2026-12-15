@@ -9,6 +9,7 @@ PROVIDER = "groq"
 MODEL_NAME = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 MIN_INTERVAL = float(os.getenv("LLM_MIN_INTERVAL", "4"))   # seconds between calls (client-side throttle)
 MODEL = f"{PROVIDER}:{MODEL_NAME}"                         # used in eval cache keys
+TEMPERATURE = 0
 
 _throttle_lock = threading.Lock()
 _next_slot = 0.0       # earliest time the next call may start (shared by all sessions)
@@ -94,7 +95,7 @@ class GroqBackend:
             try:
                 resp = self.client.chat.completions.create(
                     model=MODEL_NAME, messages=self.messages, tools=self.schemas,
-                    tool_choice="auto", temperature=0)
+                    tool_choice="auto", temperature=TEMPERATURE)
                 tok = getattr(resp.usage, "total_tokens", "?")
                 print(f"[model {time.monotonic() - t0:.1f}s, {tok} tokens]")
                 return resp.choices[0].message
