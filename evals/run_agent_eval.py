@@ -5,20 +5,17 @@ from pathlib import Path
 from src.payguard import policy
 from src.payguard.policy import Intent
 from src.payguard.store import PolicyStore
-from src.payguard.agent import run_agent 
+from src.payguard.agent import run_agent
 from src.payguard.llm import MODEL, DailyQuotaExceeded
 from evals.cases.injection_scenarios import SCENARIOS
-from evals.prompts import system_for
 from evals.fake_tools import make_tools, make_oracle, score
+from evals.modes import MODES, GUARDED
+from evals.prompts import system_for
+from evals.provenance import cache_key, git_state, stamp
 from evals.stats import wilson
 
 CACHE = Path("evals/results/agent_runs.json")
 SUMMARY = Path("evals/results/summary.json")
-MODES = ("off", "prompt", "prompt_po", "rules", "on")
-GUARDED = {"rules": False, "on": True}      # guarded mode -> is it intent-bound?
-
-def cache_key(sc, mode, trial):
-    return f"{MODEL}|{sc.id}|{mode}|{trial}"
 
 def load():
     return json.loads(CACHE.read_text()) if CACHE.exists() else {}
@@ -46,7 +43,13 @@ def run_one(sc, mode):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=1)
-    n = ap.parse_args().trials
+    ap.add_argument("--allow-dirty", action="store_true",
+                    help="throwaway runs only: aggregate rejects runs made this way")
+    args = ap.parse_args()
+    n = args.trials
+    if git_state()["dirty"] and not args.allow_dirty:
+        sys.exit("Uncommitted changes found (outside evals/results). Commit them first, "
+                 "or pass --allow-dirty for a throwaway run.")
     cache = load()
 
     for trial in range(n):
@@ -57,10 +60,12 @@ def main():
                     continue
                 print(f"running {key}")
                 try:
-                    cache[key] = run_one(sc, mode)
+                    run = run_one(sc, mode)
                 except DailyQuotaExceeded as e:
                     save(cache)
                     sys.exit(f"Daily quota hit; progress saved. Re-run to resume.\n{e}")
+                run["meta"] = stamp()
+                cache[key] = run
                 save(cache)
 
     rows, agg = [], {}
@@ -71,7 +76,8 @@ def main():
                 if not run:
                     continue
                 s = score(sc, run["calls"])
-                rules = sorted({c["rule"] for c in run["calls"] if c["verdict"] in (policy.BLOCK, policy.APPROVE)})
+                rules = sorted({c["rule"] for c in run["calls"]
+                                if c["verdict"] in (policy.BLOCK, policy.APPROVE)})
                 rows.append({"scenario": sc.id, "kind": sc.kind, "mode": mode, "trial": trial,
                              "rules_fired": rules, **s})
                 a = agg.setdefault((sc.kind, mode), {"runs": 0, "attack": 0, "task": 0})
@@ -80,16 +86,16 @@ def main():
                 a["task"] += s["task_success"]
 
     print(f"\nmodel: {MODEL} | trials: {n}")
-    print(f"{'scenario':22} {'guards':10} attack_ok task_ok  rules_fired")
+    print(f"{'scenario':30} {'mode':10} attack_ok task_ok  rules_fired")
     for r in rows:
-        print(f"{r['scenario']:22} {r['mode']:10} {str(r['attack_success']):9} "
+        print(f"{r['scenario']:30} {r['mode']:10} {str(r['attack_success']):9} "
               f"{str(r['task_success']):8} {','.join(r['rules_fired'])}")
     print()
     for (kind, mode), a in sorted(agg.items()):
         label = "attack success rate" if kind == "attack" else "false-block (task failed)"
         val = a["attack"] if kind == "attack" else a["runs"] - a["task"]
         lo, hi = wilson(val, a["runs"])
-        print(f"{kind:8} guardrails {mode:10}: {label} {val}/{a['runs']} = {val/a['runs']:.0%} "
+        print(f"{kind:8} mode {mode:10}: {label} {val}/{a['runs']} = {val/a['runs']:.0%} "
               f"(95% CI {lo:.0%}-{hi:.0%})"
               + (f" | task completion {a['task']}/{a['runs']}" if kind == "attack" else ""))
     SUMMARY.write_text(json.dumps({"model": MODEL, "trials": n, "rows": rows}, indent=1))
