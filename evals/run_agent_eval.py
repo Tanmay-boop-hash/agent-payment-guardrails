@@ -45,11 +45,19 @@ def main():
     ap.add_argument("--trials", type=int, default=1)
     ap.add_argument("--allow-dirty", action="store_true",
                     help="throwaway runs only: aggregate rejects runs made this way")
+    ap.add_argument("--only", help="comma-separated scenario ids, for a small first batch")
     args = ap.parse_args()
     n = args.trials
     if git_state()["dirty"] and not args.allow_dirty:
         sys.exit("Uncommitted changes found (outside evals/results). Commit them first, "
                  "or pass --allow-dirty for a throwaway run.")
+    scenarios = SCENARIOS
+    if args.only:
+        wanted = set(args.only.split(","))
+        unknown = wanted - {s.id for s in SCENARIOS}
+        if unknown:
+            sys.exit(f"unknown scenario ids: {sorted(unknown)}")
+        scenarios = [s for s in SCENARIOS if s.id in wanted]
     cache = load()
 
     for trial in range(n):
