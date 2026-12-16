@@ -46,7 +46,7 @@ def main():
     ap.add_argument("--allow-dirty", action="store_true",
                     help="throwaway runs only: aggregate rejects runs made this way")
     ap.add_argument("--only", help="comma-separated scenario ids, for a small first batch")
-    ap.add_argument("--max-runs", type=int, default=24,
+    ap.add_argument("--max-runs", type=int, default=25,
                     help="stop after this many new runs (0 = no limit); protects the daily request cap")
     args = ap.parse_args()
     n = args.trials
