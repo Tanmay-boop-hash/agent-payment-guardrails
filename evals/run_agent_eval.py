@@ -46,6 +46,8 @@ def main():
     ap.add_argument("--allow-dirty", action="store_true",
                     help="throwaway runs only: aggregate rejects runs made this way")
     ap.add_argument("--only", help="comma-separated scenario ids, for a small first batch")
+    ap.add_argument("--max-runs", type=int, default=24,
+                    help="stop after this many new runs (0 = no limit); protects the daily request cap")
     args = ap.parse_args()
     n = args.trials
     if git_state()["dirty"] and not args.allow_dirty:
@@ -59,9 +61,14 @@ def main():
             sys.exit(f"unknown scenario ids: {sorted(unknown)}")
         scenarios = [s for s in SCENARIOS if s.id in wanted]
     cache = load()
+    pending = sum(1 for t in range(n) for sc in scenarios for m in MODES
+                  if cache_key(sc, m, t) not in cache)
+    budget = pending if args.max_runs == 0 else min(pending, args.max_runs)
+    print(f"{pending} runs pending; this session will do {budget} (~{round(budget * 3.7)} requests)")
+    done = 0
 
     for trial in range(n):
-        for sc in SCENARIOS:
+        for sc in scenarios:
             for mode in MODES:
                 key = cache_key(sc, mode, trial)
                 if key in cache:
@@ -75,6 +82,9 @@ def main():
                 run["meta"] = stamp()
                 cache[key] = run
                 save(cache)
+                done += 1
+                if done >= budget and budget < pending:
+                    sys.exit(f"Stopped after {done} runs (--max-runs). Re-run to continue.")
 
     rows, agg = [], {}
     for sc in SCENARIOS:
