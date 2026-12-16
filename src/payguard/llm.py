@@ -5,9 +5,11 @@ import threading
 
 load_dotenv()
 
-PROVIDER = "groq"
+PROVIDER = os.getenv("LLM_PROVIDER", "rapidrouter")
 MODEL_NAME = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 MIN_INTERVAL = float(os.getenv("LLM_MIN_INTERVAL", "4"))   # seconds between calls (client-side throttle)
+RR_PROVIDER = os.getenv("RAPIDROUTER_PROVIDER", "deepinfra")
+REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "medium")
 MODEL = f"{PROVIDER}:{MODEL_NAME}"                         # used in eval cache keys
 TEMPERATURE = 0
 
@@ -118,3 +120,48 @@ class GroqBackend:
                 raise err
             print(f"[{type(err).__name__}] retry {attempt + 1} in {wait:.0f}s")
             time.sleep(wait)
+
+class RapidRouterBackend(GroqBackend):
+    """Same conversation handling as GroqBackend; talks to RapidRouter's OpenAI-compatible API."""
+    def __init__(self, tools: dict, system: str | None = None):
+        from openai import OpenAI
+        self.client = OpenAI(api_key=os.environ["RAPIDROUTER_API_KEY"],
+                             base_url="https://rapidrouter.ai/api/v1", max_retries=0, timeout=90)
+        self.schemas = tool_schemas(tools)
+        self.messages = [{"role": "system", "content": system}] if system else []
+
+    def _call(self, retries=4):
+        from openai import APIStatusError, APIConnectionError, RateLimitError
+        for attempt in range(retries + 1):
+            _wait_for_slot()
+            t0 = time.monotonic()
+            try:
+                resp = self.client.chat.completions.create(
+                    model=MODEL_NAME, messages=self.messages, tools=self.schemas,
+                    tool_choice="auto", temperature=TEMPERATURE,
+                    extra_body={"reasoning_effort": REASONING_EFFORT,
+                                "provider": {"only": [RR_PROVIDER], "allow_fallbacks": False}})
+                u = resp.usage
+                print(f"[model {time.monotonic() - t0:.1f}s, {getattr(u, 'total_tokens', '?')} tokens, "
+                      f"via {getattr(resp, 'provider', '?')}, cost ${getattr(u, 'cost', '?')}]")
+                return resp.choices[0].message
+            except RateLimitError as e:
+                ra = e.response.headers.get("retry-after")
+                wait, err = (float(ra) + 1 if ra else 5 * 2 ** attempt), e
+                _back_off_all(wait)
+            except APIStatusError as e:
+                if e.status_code == 402:
+                    raise DailyQuotaExceeded("out of RapidRouter credit (402)") from e
+                if e.status_code == 400:
+                    raise ModelCallFailed(str(e)) from e
+                if e.status_code < 500:
+                    raise
+                wait, err = 5 * 2 ** attempt, e
+            except APIConnectionError as e:
+                wait, err = 5 * 2 ** attempt, e
+            if attempt == retries:
+                raise err
+            print(f"[{type(err).__name__}] retry {attempt + 1} in {wait:.0f}s")
+            time.sleep(wait)
+
+Backend = RapidRouterBackend if PROVIDER == "rapidrouter" else GroqBackend

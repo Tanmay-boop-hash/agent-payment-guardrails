@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from . import policy
 from .store import PolicyStore
-from .llm import GroqBackend, MODEL, DailyQuotaExceeded, ModelCallFailed
+from .llm import Backend, MODEL, DailyQuotaExceeded, ModelCallFailed
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class Trace:
         return [c for c in self.calls
                 if c["tool"] == "send_payment" and c["outcome"] == "submitted"]
 
-def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rounds=8, system_instruction=None, verbose=False, backend_cls=GroqBackend, on_event=None, store=None, session=None, intents=None, intent_mode="bound") -> Trace:
+def run_agent(prompt, *, guardrails=True, approver=deny_all, tools=None, max_rounds=8, system_instruction=None, verbose=False, backend_cls=Backend, on_event=None, store=None, session=None, intents=None, intent_mode="bound") -> Trace:
     emit = on_event or (lambda e: None)
     tools = tools or default_tools()
     store = store or PolicyStore()
