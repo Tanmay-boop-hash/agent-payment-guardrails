@@ -96,7 +96,12 @@ def index():
 @app.get("/api/results")
 def api_results():
     p = Path("evals/results/policy_eval.json")
-    return {"agent": build(), "policy": json.loads(p.read_text()) if p.exists() else None}
+    policy_res = json.loads(p.read_text()) if p.exists() else None
+    try:
+        agent = build()
+    except ValueError as e:        # incomplete, stale, dirty or mixed cache: show the reason
+        return {"agent": None, "error": str(e), "policy": policy_res}
+    return {"agent": agent, "error": None, "policy": policy_res}
 
 @app.get("/results")
 def results_page():
